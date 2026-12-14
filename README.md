@@ -96,22 +96,24 @@ again. If you use `GMAIL_TOKEN_PICKLE_B64`, regenerate that value from the newly
 
 ## Categories and Labeling
 
-MailAI uses these categories:
+MailAI sorts job mail into exactly three classes, each with one Gmail label:
 
-- `REJECTION`
-- `INTERVIEW`
-- `HOLD`
-- `FOLLOW_UP`
-- `APPLIED`
-- `IRRELEVANT`
+| Class | Label | What goes there |
+|---|---|---|
+| `APPLIED` | `Job/Applied` | Application received / submitted, under review, on hold, waitlisted |
+| `SHORTLISTED` | `Job/Shortlisted` | Any step forward: interview, screening call, assessment or coding test, next round, document or availability requests for the next step, offer |
+| `REJECTED` | `Job/Rejected` | Not selected, not moving forward, position filled |
 
-Corresponding Gmail labels are created and managed under `Job/*`:
+Everything else (job alerts, newsletters, OTPs, promotions) is `IRRELEVANT` and gets no label.
 
-- `Job/Rejection`
-- `Job/Interview`
-- `Job/On-Hold`
-- `Job/Follow-Up`
-- `Job/Applied`
+**Rejected-mail retention.** Every cycle, mail labelled `Job/Rejected` that is older than `REJECTED_RETENTION_DAYS`
+(default **39**) is moved to Gmail Trash (Gmail empties Trash after 30 days). Starred mail is never touched, so star
+any rejection you want to keep. Set `REJECTED_RETENTION_DAYS=0` to turn this off. Dry-run mode only counts.
+
+**Upgrading from the old six labels.** `python scripts/migrate_labels.py` shows what would move
+(`Job/Interview` and `Job/Follow-Up` → `Job/Shortlisted`, `Job/On-Hold` → `Job/Applied`, `Job/Rejection` → `Job/Rejected`).
+Add `--apply` to relabel, and `--delete-old-labels` to remove the empty old labels (mail is never deleted by this script).
+Old category names in `data/rules.yaml` keep working and are mapped to the new classes.
 
 ## Local Setup
 

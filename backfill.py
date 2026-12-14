@@ -45,13 +45,9 @@ from agents.classifier_agent import process_email
 logger = logging.getLogger("backfill")
 
 
-LABEL_MAP = {
-    "REJECTION": os.getenv("LABEL_REJECTION", "Job/Rejection"),
-    "INTERVIEW": os.getenv("LABEL_INTERVIEW", "Job/Interview"),
-    "HOLD":      os.getenv("LABEL_HOLD",      "Job/On-Hold"),
-    "FOLLOW_UP": os.getenv("LABEL_FOLLOWUP",  "Job/Follow-Up"),
-    "APPLIED":   os.getenv("LABEL_APPLIED",   "Job/Applied"),
-}
+from tools import categories as cats
+
+LABEL_MAP = cats.label_map()
 
 
 def _gmail_date(d: datetime) -> str:

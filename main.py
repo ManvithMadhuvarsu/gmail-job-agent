@@ -58,6 +58,8 @@ from tools.license_tool import require_valid_license
 from tools.audit_log import record_action
 from tools.atomic_io import atomic_write_json
 from tools.runtime_state import record_cycle
+from tools import categories as cats
+from tools.cleanup import purge_old_rejections
 
 STATS_FILE = Path("data/stats.json")
 
@@ -66,22 +68,14 @@ def _dry_run_enabled() -> bool:
     return os.getenv("MAILAI_DRY_RUN", "").strip().lower() in {"1", "true", "yes", "on"}
 
 # ── Label Map ─────────────────────────────────────────────────────────────────
-LABEL_MAP = {
-    "REJECTION": os.getenv("LABEL_REJECTION", "Job/Rejection"),
-    "INTERVIEW": os.getenv("LABEL_INTERVIEW", "Job/Interview"),
-    "HOLD":      os.getenv("LABEL_HOLD",      "Job/On-Hold"),
-    "FOLLOW_UP": os.getenv("LABEL_FOLLOWUP",  "Job/Follow-Up"),
-    "APPLIED":   os.getenv("LABEL_APPLIED",   "Job/Applied"),
-}
+LABEL_MAP = cats.label_map()
 
 # Terminal colour map
 CATEGORY_COLOR = {
-    "REJECTION":  Fore.RED,
-    "INTERVIEW":  Fore.GREEN,
-    "HOLD":       Fore.YELLOW,
-    "FOLLOW_UP":  Fore.CYAN,
-    "APPLIED":    Fore.BLUE,
-    "IRRELEVANT": Fore.WHITE,
+    cats.APPLIED:     Fore.BLUE,
+    cats.SHORTLISTED: Fore.GREEN,
+    cats.REJECTED:    Fore.RED,
+    cats.IRRELEVANT:  Fore.WHITE,
 }
 
 PROCESSED_LOG = Path("data/processed.json")
@@ -264,6 +258,17 @@ def run():
         label_ids[category] = get_or_create_label(service, label_name)
     print()
 
+    # ── Rejected-mail retention (every cycle, even when no new mail) ─────────
+    retention = cats.rejected_retention_days()
+    cleanup = {"found": 0, "trashed": 0, "errors": 0, "skipped": None}
+    try:
+        cleanup = purge_old_rejections(service, label_ids.get(cats.REJECTED), retention, dry_run=dry_run)
+        if retention and (cleanup["found"] or cleanup["trashed"]):
+            verb = "would move" if dry_run else "moved"
+            print(f"{Fore.CYAN}🗑️   Rejected mail older than {retention} days: {verb} {cleanup['found'] if dry_run else cleanup['trashed']} to Trash{Style.RESET_ALL}\n")
+    except Exception as exc:
+        logger.warning(f"Rejected cleanup failed: {exc}")
+
     # ── Fetch Emails ──────────────────────────────────────────────────────────
     days = int(os.getenv("SCAN_DAYS", "").strip() or 1)
     print(f"{Fore.CYAN}📬  Fetching emails from last {days} day(s)...{Style.RESET_ALL}")
@@ -282,7 +287,7 @@ def run():
     # ── Process Each Email ────────────────────────────────────────────────────
     print(f"{Fore.CYAN}🧠  Processing emails...{Style.RESET_ALL}\n  {'─' * 56}")
 
-    stats = {k: 0 for k in ["REJECTION", "INTERVIEW", "HOLD", "FOLLOW_UP", "APPLIED", "IRRELEVANT"]}
+    stats = {k: 0 for k in cats.ALL_CATEGORIES}
     drafts_created = 0
     calendar_events_created = 0
     skipped = 0
@@ -426,6 +431,9 @@ def run():
     print(f"\n    {Fore.GREEN}📝 {draft_label}:        {drafts_created}{Style.RESET_ALL}")
     print(f"    ⏭️  Skipped (already done): {skipped}")
     print(f"    {Fore.GREEN}{cal_label}:   {calendar_events_created}{Style.RESET_ALL}")
+    if retention:
+        verb = "would move" if dry_run else "moved"
+        print(f"    🗑️  Rejected > {retention} days {verb} to Trash: {cleanup['found'] if dry_run else cleanup['trashed']}")
     if errors:
         print(f"    {Fore.RED}💥 Emails with errors:    {errors}{Style.RESET_ALL}")
     if dry_run:

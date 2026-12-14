@@ -16,6 +16,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import StateGraph, END
 
 from tools import rules as user_rules
+from tools import categories as cats
 
 if TYPE_CHECKING:
     from langchain_groq import ChatGroq
@@ -54,11 +55,7 @@ def get_resilient_llm():
     from langchain_groq import ChatGroq
 
     logger.info("Using Groq Cloud LLM.")
-    return ChatGroq(
-        model="llama-3.3-70b-versatile",
-        temperature=0.1,
-        groq_api_key=os.getenv("GROQ_API_KEY"),
-    )
+    return _groq(_groq_models()[0])
 
 
 _primary_llm  = None
@@ -72,15 +69,29 @@ def _get_primary():
     return _primary_llm
 
 
+def _groq_models() -> list[str]:
+    """Groq retired llama-3.3-70b-versatile on 2026-08-16; use current models, primary first."""
+    preferred = os.getenv("GROQ_MODEL", "").strip()
+    chain = [preferred, "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+    return [m for i, m in enumerate(chain) if m and m not in chain[:i] and m != "llama-3.3-70b-versatile"]
+
+
+def _groq(model: str):
+    from langchain_groq import ChatGroq
+
+    kwargs: dict = {"model": model, "temperature": 0.1, "groq_api_key": os.getenv("GROQ_API_KEY")}
+    if model.startswith("openai/gpt-oss"):
+        kwargs.update(reasoning_effort="low", model_kwargs={"include_reasoning": False})
+    elif model.startswith("qwen/"):
+        kwargs.update(reasoning_effort="none")
+    return ChatGroq(**kwargs)
+
+
 def _get_fallback():
     global _fallback_llm
     if _fallback_llm is None:
-        from langchain_groq import ChatGroq
-        _fallback_llm = ChatGroq(
-            model="llama-3.3-70b-versatile",
-            temperature=0.1,
-            groq_api_key=os.getenv("GROQ_API_KEY"),
-        )
+        models = _groq_models()
+        _fallback_llm = _groq(models[1] if len(models) > 1 else models[0])
     return _fallback_llm
 
 
@@ -121,20 +132,22 @@ class EmailState(TypedDict, total=False):
 
 # ── Prompts ───────────────────────────────────────────────────────────────────
 CLASSIFY_PROMPT = ChatPromptTemplate.from_messages([
-    ("system", """Job email classifier for applicant {candidate_name}.
+    ("system", """Job-application email classifier for applicant {candidate_name}.
 
 Return EXACTLY ONE token from this set:
-REJECTION, INTERVIEW, HOLD, FOLLOW_UP, APPLIED, IRRELEVANT
+APPLIED, SHORTLISTED, REJECTED, IRRELEVANT
 
-Rules:
-- REJECTION: declined, not selected, not moving forward, regret, unfortunately
-- INTERVIEW: interview, schedule, screening, assessment, test, next round
-- HOLD: under review, waitlisted, will update, shortlist pending
-- FOLLOW_UP: asks candidate for documents/info/availability/salary/references
-- APPLIED: application received / submission confirmed
-- IRRELEVANT: newsletters, promos, OTP, banking, non-job
+- APPLIED: confirms an application was received/submitted, or says it is under review, on hold, waitlisted,
+  or that they will get back later. The candidate has NOT yet been moved forward.
+- SHORTLISTED: the candidate is moving forward in ANY way: invited to an interview, screening call, assessment,
+  online/coding test, assignment, next round, HR/managerial round, asked for documents/availability/salary for
+  the next step, background check, or offered the job.
+- REJECTED: not selected, not moving forward, position filled, regret/unfortunately about the application.
+- IRRELEVANT: anything that is not about one of the candidate's own applications: job alerts and job
+  recommendations, newsletters, promotions, OTPs, banking, social notifications.
 
-If unsure, IRRELEVANT.
+If the email both thanks the candidate and rejects them, it is REJECTED.
+If unsure whether it is about the candidate's own application, IRRELEVANT.
 Output the single token only."""),
     ("human", "Subject: {subject}\nFrom: {sender}\n\nEmail Body:\n{body}"),
 ])
@@ -259,85 +272,79 @@ def _email_has_noreply_details(email: dict) -> bool:
     return any(pattern in merged for pattern in patterns)
 
 
+IRRELEVANT_PATTERNS = (
+    "instahyre", "verify your email", "confirm your identity", "one-time password", "otp", "password reset",
+    "reset your password", "verify your account", "sign-in attempt", "login alert", "order confirmation",
+    "shipping update", "delivery notification", "unsubscribe from", "subscription confirmed",
+    "job alert", "jobs you may be interested", "recommended jobs", "new jobs for you", "jobs matching your",
+    "jobs similar to", "apply to these jobs", "people are hiring", "top job picks",
+)
+REJECTED_PATTERNS = (
+    "we regret", "regret to inform", "not moving forward", "not be moving forward", "won't be moving forward",
+    "will not be moving forward", "not selected", "have not been selected", "not been shortlisted",
+    "decided not to proceed", "decided to proceed with other", "move forward with other candidates",
+    "moving forward with other candidates", "pursue other candidates", "not be able to offer", "unable to offer",
+    "position has been filled", "role has been filled", "your application was unsuccessful", "application has been unsuccessful",
+)
+SHORTLISTED_PATTERNS = (
+    "interview", "next round", "next stage", "next step in the process", "shortlisted", "assessment", "coding challenge",
+    "online test", "technical test", "take-home", "assignment", "hackerrank", "codility", "hackerearth", "mettl",
+    "would like to invite you", "pleased to invite", "invite you to", "screening call", "phone screen",
+    "offer letter", "pleased to offer", "job offer", "selected for", "background verification",
+    "moving forward with your application", "move forward with your application", "like to move forward with you",
+)
+APPLIED_PATTERNS = (
+    "application received", "thank you for applying", "thanks for applying", "received your application",
+    "application submitted", "successfully applied", "your application has been received", "application number",
+    "candidate id", "we have received your", "under review", "reviewing your application", "on hold",
+    "will get back to you", "waitlist", "application status",
+)
+REQUEST_PATTERNS = ("please share", "kindly share", "send us", "share your", "documents", "your availability", "expected ctc", "notice period")
+
+
 def _heuristic_result(email: dict) -> tuple[str, str] | None:
     subject = (email.get("subject") or "").lower()
     sender = (email.get("sender") or "").lower()
     body = (email.get("body") or "").lower()
     merged = f"{subject} {sender} {body}"
 
-    # ── Fast-skip obvious non-job emails ──────────────────────────────────
-    irrelevant_patterns = [
-        "instahyre", "verify your email", "confirm your identity",
-        "one-time password", "otp", "password reset", "reset your password",
-        "verify your account", "sign-in attempt", "login alert",
-        "order confirmation", "shipping update", "delivery notification",
-        "unsubscribe from", "subscription confirmed",
-    ]
-    if any(p in merged for p in irrelevant_patterns):
-        return ("IRRELEVANT", "SKIP")
-
-    # ── Application confirmations ─────────────────────────────────────────
-    applied_patterns = [
-        "application received", "thank you for applying",
-        "received your application", "candidate id", "application number",
-        "application submitted", "successfully applied",
-        "your application has been", "thanks for applying",
-    ]
-    if _is_noreply(sender) and any(p in merged for p in applied_patterns):
-        return ("APPLIED", "LABEL_ONLY")
-
-    # ── Rejections ────────────────────────────────────────────────────────
-    rejection_patterns = [
-        "we regret", "unfortunately", "not moving forward",
-        "not selected", "won't be moving forward", "will not be moving forward",
-        "decided not to proceed", "other candidates",
-        "not be able to offer", "unable to offer",
-        "position has been filled", "role has been filled",
-    ]
-    if any(p in merged for p in rejection_patterns):
-        return ("REJECTION", "DRAFT_FEEDBACK")
-
-    # ── Interviews ────────────────────────────────────────────────────────
-    interview_patterns = [
-        "interview", "assessment", "next round", "schedule",
-        "technical test", "coding challenge", "online test",
-        "would like to invite you", "pleased to invite",
-    ]
-    if any(p in merged for p in interview_patterns):
-        return ("INTERVIEW", "DRAFT_CONFIRM")
-
-    # ── On hold / under review ────────────────────────────────────────────
-    if any(x in merged for x in ["under review", "on hold", "will get back", "shortlisted"]):
-        return ("HOLD", "LABEL_ONLY")
-
+    if any(p in merged for p in IRRELEVANT_PATTERNS):
+        return (cats.IRRELEVANT, "SKIP")
+    if any(p in merged for p in REJECTED_PATTERNS) or (
+        "unfortunately" in merged and any(w in merged for w in ("application", "candidacy", "position", "role", "proceed"))
+    ):
+        return (cats.REJECTED, cats.ACTIONS[cats.REJECTED])
+    if any(p in merged for p in SHORTLISTED_PATTERNS):
+        return (cats.SHORTLISTED, _shortlisted_action(merged))
+    if any(p in merged for p in APPLIED_PATTERNS):
+        return (cats.APPLIED, cats.ACTIONS[cats.APPLIED])
     return None
 
 
+def _shortlisted_action(merged: str) -> str:
+    return "DRAFT_RESPONSE" if any(p in merged for p in REQUEST_PATTERNS) else "DRAFT_CONFIRM"
+
+
 def _extract_category(raw: str | None) -> str:
-    valid = ("REJECTION", "INTERVIEW", "HOLD", "FOLLOW_UP", "APPLIED", "IRRELEVANT")
     if not raw:
-        return "IRRELEVANT"
+        return cats.IRRELEVANT
     upper = raw.upper()
-    # Prefer exact/clean token.
-    token = upper.strip().split()[0].strip(".,:;|")
-    if token in valid:
-        return token
-    # Fallback: find any valid label in noisy output.
-    for v in valid:
-        if v in upper:
-            return v
-    return "IRRELEVANT"
+    token = upper.strip().split()[0].strip(".,:;|*`\"'")
+    found = cats.normalize(token)
+    if found:
+        return found
+    for name in list(cats.ALL_CATEGORIES) + list(cats.LEGACY):
+        if name in upper:
+            return cats.normalize(name) or cats.IRRELEVANT
+    return cats.IRRELEVANT
 
 
-def _action_from_category(category: str) -> str:
-    return {
-        "REJECTION": "DRAFT_FEEDBACK",
-        "INTERVIEW": "DRAFT_CONFIRM",
-        "HOLD": "LABEL_ONLY",
-        "FOLLOW_UP": "DRAFT_RESPONSE",
-        "APPLIED": "LABEL_ONLY",
-        "IRRELEVANT": "SKIP",
-    }.get(category, "LABEL_ONLY")
+def _action_from_category(category: str, email: dict | None = None) -> str:
+    category = cats.normalize(category) or cats.IRRELEVANT
+    if category == cats.SHORTLISTED and email is not None:
+        merged = f"{email.get('subject', '')} {email.get('body', '')}".lower()
+        return _shortlisted_action(merged)
+    return cats.ACTIONS.get(category, "LABEL_ONLY")
 
 
 # ── Agent Nodes ───────────────────────────────────────────────────────────────
@@ -349,9 +356,9 @@ def classify_and_action_node(state: EmailState) -> EmailState:
     if rule_match is not None:
         if rule_match.action == "skip":
             logger.info(f"Rule {rule_match.rule_id} → SKIP '{email['subject'][:50]}'")
-            return {**state, "category": "IRRELEVANT", "action": "SKIP", "rule_id": rule_match.rule_id}
+            return {**state, "category": cats.IRRELEVANT, "action": "SKIP", "rule_id": rule_match.rule_id}
         if rule_match.action == "force" and rule_match.category:
-            forced_action = _action_from_category(rule_match.category)
+            forced_action = _action_from_category(rule_match.category, email)
             if _email_has_noreply_details(email) and forced_action.startswith("DRAFT_"):
                 forced_action = "LABEL_ONLY" if rule_match.category != "IRRELEVANT" else "SKIP"
             logger.info(
@@ -379,7 +386,7 @@ def classify_and_action_node(state: EmailState) -> EmailState:
     })
 
     category = _extract_category(response)
-    action = _action_from_category(category)
+    action = _action_from_category(category, email)
     # Hard safety: don't burn tokens drafting to no-reply senders.
     if _email_has_noreply_details(email) and action.startswith("DRAFT_"):
         action = "LABEL_ONLY" if category != "IRRELEVANT" else "SKIP"

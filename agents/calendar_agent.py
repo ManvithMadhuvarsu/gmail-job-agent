@@ -17,7 +17,7 @@ from agents.classifier_agent import safe_invoke
 logger = logging.getLogger(__name__)
 
 
-IMPORTANT_CATEGORIES = {"INTERVIEW", "FOLLOW_UP"}
+IMPORTANT_CATEGORIES = {"SHORTLISTED"}
 IMPORTANT_KEYWORDS = {
     "interview",
     "meeting",
@@ -143,7 +143,7 @@ def should_check_calendar_event(email: dict, result: dict) -> bool:
     if category in IMPORTANT_CATEGORIES and any(keyword in text for keyword in IMPORTANT_KEYWORDS):
         return True
     if any(keyword in text for keyword in {"assessment", "coding challenge", "deadline", "due date", "submission", "interview"}):
-        return category not in {"REJECTION", "IRRELEVANT"}
+        return category not in {"REJECTED", "IRRELEVANT"}
     return False
 
 
