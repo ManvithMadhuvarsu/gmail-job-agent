@@ -268,7 +268,7 @@ def render_landing(status: dict[str, Any]) -> str:
         <div class="metric"><strong>1:1</strong><span class="fine">Gmail OAuth</span></div>
         <div class="metric"><strong>24h</strong><span class="fine">Reminder layer</span></div>
       </div>
-      <div class="mail"><span class="tag">INTERVIEW</span><h3>Recruiter screen confirmed</h3><p>Label applied, reply drafted for review, Calendar event created with reminders.</p></div>
+      <div class="mail"><span class="tag">SHORTLISTED</span><h3>Recruiter screen confirmed</h3><p>Label applied, reply drafted for review, Calendar event created with reminders.</p></div>
       <div class="mail"><span class="tag warn">ASSESSMENT</span><h3>Coding assessment due</h3><p>Deadline extracted from Gmail and added as a Google Calendar reminder.</p></div>
       <div class="mail"><span class="tag stop">NO-REPLY</span><h3>Transactional sender detected</h3><p>MailAI skips reply drafts when no-reply patterns appear anywhere in the email details.</p></div>
     </div>
@@ -661,15 +661,14 @@ def render_setup(
         """
     elif step == "labels":
         content = f"""
-        <h2>Pick a label prefix.</h2>
-        <p>MailAI groups your job mail under labels. Defaults are <code>Job/Rejection</code>, <code>Job/Interview</code>, etc. Change the prefix below if you prefer a different folder.</p>
+        <h2>Your three job labels.</h2>
+        <p>MailAI sorts job mail into exactly three labels: <code>Job/Applied</code>, <code>Job/Shortlisted</code> (any next round, interview, assessment or offer) and <code>Job/Rejected</code>. Rejected mail older than the retention period is moved to Gmail Trash (starred mail is kept).</p>
         <form method="post" action="/setup">
           <input type="hidden" name="step" value="labels" />
-          {_input("LABEL_REJECTION", values.get("LABEL_REJECTION", "Job/Rejection"), label="Rejection")}
-          {_input("LABEL_INTERVIEW", values.get("LABEL_INTERVIEW", "Job/Interview"), label="Interview")}
-          {_input("LABEL_HOLD",      values.get("LABEL_HOLD",      "Job/On-Hold"),   label="On hold")}
-          {_input("LABEL_FOLLOWUP",  values.get("LABEL_FOLLOWUP",  "Job/Follow-Up"), label="Follow-up")}
-          {_input("LABEL_APPLIED",   values.get("LABEL_APPLIED",   "Job/Applied"),   label="Applied")}
+          {_input("LABEL_APPLIED",     values.get("LABEL_APPLIED",     "Job/Applied"),     label="Applied")}
+          {_input("LABEL_SHORTLISTED", values.get("LABEL_SHORTLISTED", "Job/Shortlisted"), label="Shortlisted (next round / interview / offer)")}
+          {_input("LABEL_REJECTED",    values.get("LABEL_REJECTED",    "Job/Rejected"),    label="Rejected")}
+          {_input("REJECTED_RETENTION_DAYS", values.get("REJECTED_RETENTION_DAYS", "39"), label="Move rejected mail to Trash after (days, 0 = never)")}
           {_btn_row("calendar")}
         </form>
         """

@@ -13,7 +13,7 @@ def test_calendar_gate_allows_interview_with_schedule_keyword(monkeypatch):
         "sender": "Recruiter <recruiter@example.com>",
         "body": "Your interview is scheduled for Monday at 10 AM.",
     }
-    result = {"category": "INTERVIEW", "action": "DRAFT_CONFIRM"}
+    result = {"category": "SHORTLISTED", "action": "DRAFT_CONFIRM"}
 
     assert should_check_calendar_event(email, result) is True
 
@@ -36,7 +36,7 @@ def test_calendar_gate_can_be_disabled(monkeypatch):
         "subject": "Assessment deadline",
         "body": "Submit the coding assessment by Friday.",
     }
-    result = {"category": "FOLLOW_UP", "action": "DRAFT_RESPONSE"}
+    result = {"category": "SHORTLISTED", "action": "DRAFT_RESPONSE"}
 
     assert should_check_calendar_event(email, result) is False
 

@@ -46,11 +46,10 @@ _SETTABLE_KEYS = {
     "YOUR_EMAIL",
     "YOUR_LINKEDIN",
     # ── Label prefix ──────────────────────────────────────
-    "LABEL_REJECTION",
-    "LABEL_INTERVIEW",
-    "LABEL_HOLD",
-    "LABEL_FOLLOWUP",
     "LABEL_APPLIED",
+    "LABEL_SHORTLISTED",
+    "LABEL_REJECTED",
+    "REJECTED_RETENTION_DAYS",
 }
 
 

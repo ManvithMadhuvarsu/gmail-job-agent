@@ -19,7 +19,7 @@ A rule has shape:
         subject_contains: "Interview"      # substring (case-insensitive)
       then:
         action: skip | force | allow
-        category: INTERVIEW                # required when action=force
+        category: SHORTLISTED              # required when action=force (APPLIED | SHORTLISTED | REJECTED | IRRELEVANT)
 
 Rules are evaluated in order. The first matching `skip` or `force` wins
 unless an earlier `allow` matched the same email.
@@ -41,7 +41,9 @@ logger = logging.getLogger(__name__)
 RULES_PATH_YAML = Path("data/rules.yaml")
 RULES_PATH_JSON = Path("data/rules.json")
 
-VALID_CATEGORIES = {"REJECTION", "INTERVIEW", "HOLD", "FOLLOW_UP", "APPLIED", "IRRELEVANT"}
+from tools import categories as cats
+
+VALID_CATEGORIES = set(cats.ALL_CATEGORIES)
 VALID_ACTIONS = {"skip", "force", "allow"}
 
 
@@ -106,7 +108,7 @@ def _normalize(rule: dict, index: int) -> dict | None:
     if action not in VALID_ACTIONS:
         logger.warning(f"Skipping rule[{index}] with invalid action: {action!r}")
         return None
-    category = (then.get("category") or "").strip().upper() or None
+    category = cats.normalize(then.get("category")) or ((then.get("category") or "").strip().upper() or None)
     if action == "force" and category not in VALID_CATEGORIES:
         logger.warning(f"Skipping rule[{index}]: action=force requires a valid category, got {category!r}")
         return None
