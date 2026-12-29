@@ -90,7 +90,7 @@ NOTICE_PROMPT = ChatPromptTemplate.from_messages([
 
 Your job: write ONLY rule 5, one sentence about one real, specific thing in THEIR TEXT about {company}: what they build,
 who they serve, or what this team or role works on.
-- Under 25 words. Start with "I saw" or "I noticed". Plain words.
+- Under {max_words} words. Start with "I saw" or "I noticed". Plain words.
 - Name a concrete thing: a product, a kind of user, or a task the team does. Skip slogans, mission statements and big claims.
 - Say it the way you'd tell a friend. If their wording is corporate, use the plain word: "helps teams grow", not "enables scaling".
 - No quotation marks in "line". It must read as a normal sentence. Never repeat only the job title.
@@ -140,17 +140,20 @@ def _ask(prompt, inputs, invoke) -> dict:
     return got if isinstance(got, dict) else {}
 
 
-def notice(company: str, text: str, invoke=None) -> str | None:
+def notice(company: str, text: str, invoke=None, max_words: int = 25, max_chars: int | None = None) -> str | None:
     """One true, specific sentence about them, or None when the text doesn't contain one."""
     text, feedback = (text or "").strip()[:4000], ""
     if len(text.split()) < 15:
         return None
     for _ in range(3):
-        got = _ask(NOTICE_PROMPT, {"rules": WRITING_RULES, "company": company, "text": text, "feedback": feedback}, invoke)
+        got = _ask(NOTICE_PROMPT, {"rules": WRITING_RULES, "company": company, "text": text, "feedback": feedback,
+                                   "max_words": max_words}, invoke)
         if not got.get("line") or not got.get("quote"):
             return None
         line = clean(got["line"])
-        problems = style_problems(line, 28)
+        problems = style_problems(line, max_words + 3)
+        if max_chars and len(line.rstrip(".")) >= max_chars:
+            problems.append(f"it has {len(line)} characters, keep it under {max_chars}")
         if re.search(r"\b(they|their)\b", line[:22], re.I):
             problems.append('say "you" or "your team", not "they"')
         if '"' in line:
@@ -172,6 +175,25 @@ def notice(company: str, text: str, invoke=None) -> str | None:
         feedback = "Your last try was rejected. Fix: " + "; ".join(problems)
     logger.info(f"Nothing usable to say about {company}: {feedback}")
     return None
+
+
+LINKEDIN_LIMIT, ROOM_FOR_NAME = 200, 10  # a free account's note limit, and space to add their first name after "Hi"
+LINKEDIN_OFFER = "Happy to help with AI questions."
+
+
+def linkedin_note(company: str, noticed: str, text: str, p: dict, invoke=None) -> str:
+    """A connection note that fits LinkedIn's limit, or '' when nothing true about them fits."""
+    who = p.get("intro_short") or f"I'm {p.get('short_name') or p.get('full_name')}."
+    room = LINKEDIN_LIMIT - ROOM_FOR_NAME - len(f"Hi, {who}  {LINKEDIN_OFFER}")
+    line = noticed if len(noticed) <= room else notice(company, f"{noticed}\n{text or ''}", invoke, max_words=max(8, room // 7), max_chars=room)
+    return f"Hi, {who} {line} {LINKEDIN_OFFER}" if line else ""
+
+
+def linkedin_messages(company: str, title: str, url: str, noticed: str, p: dict) -> dict:
+    """What to send once they accept, or by itself when no note could be added."""
+    start = f"Hi, thanks for connecting. {intro(p)}\n\n{noticed}\n\nI'm interested in the {clean(title)} role at {clean(company)}: {url}\n\n"
+    return {"team": start + "Would you be open to referring me? No problem if not. And if I can ever help you with something on the AI side, just ask.",
+            "recruiter": start + "Is it still open? If you need anything from me, I'm happy to help."}
 
 
 def reply(email: dict, action: str, p: dict | None = None, invoke=None) -> tuple[str, list[str]]:

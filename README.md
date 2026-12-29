@@ -77,8 +77,8 @@ Or use the web onboarding wizard at `/setup` (recommended for non-developer buye
 
 ## Writing Style and Job-Hunt Mode
 
-- `agents/writer.py` holds the writing rules for every draft: plain words, no hype, one real detail that is checked against the other side's own text, and no draft when nothing passes. Set `YOUR_SHORT_NAME` and `YOUR_INTRO` (one line: who you are and who you help), or point `JOBHUNT_DIR` at a folder with `data/profile.json`.
-- `jobhunt_sync.py` runs after `main.py` with `JOBHUNT_DIR` set. It keeps one tracker row per company and drafts recruiter emails, referral requests and one follow-up after 7 quiet days. Private facts and results stay in that folder, not here.
+- `agents/writer.py` holds the writing rules for every draft: plain words, no hype, one real detail that is checked against the other side's own text, and no draft when nothing passes. Set `YOUR_SHORT_NAME` and `YOUR_INTRO` (one line: who you are and who you help; `intro_short` in the profile is the version for LinkedIn notes), or point `JOBHUNT_DIR` at a folder with `data/profile.json`.
+- `jobhunt_sync.py` runs after `main.py` with `JOBHUNT_DIR` set. It keeps one tracker row per company and drafts recruiter emails, referral requests and one follow-up after 7 quiet days. For each job it also writes a LinkedIn connection note (200 characters at most) and first messages for you to copy; it never opens LinkedIn. Private facts and results stay in that folder, not here.
 - For CI, `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET` and `GMAIL_REFRESH_TOKEN` replace the token file.
 
 ## Google Calendar Reminders

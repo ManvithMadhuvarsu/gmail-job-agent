@@ -211,6 +211,56 @@ def test_tracker_uses_the_mail_date_not_the_processing_order():
     assert (apps["acme"]["status"], apps["acme"]["first"], apps["acme"]["updated"]) == ("REJECTED", "2026-12-01", "2026-12-15")
 
 
+# ── LinkedIn ──
+SHORT = {"quote": "builds matching models that pair patients", "line": "I saw your team builds matching models that pair patients."}
+LONG = "I saw your team builds matching models that pair patients with the right provider across 40 states, which sounds like hard work."
+
+
+def test_linkedin_note_fits_the_limit():
+    p = {**P, "intro_short": "I'm Asha. I build AI tools that help support teams answer faster."}
+    m = model({"quote": SHORT["quote"], "line": LONG}, SHORT)
+    note = writer.linkedin_note("Bluebird Health", LONG, JD, p, m)
+    assert note == f"Hi, {p['intro_short']} {SHORT['line']} Happy to help with AI questions."
+    assert len(note) <= 190 and "characters" in m.calls[1]["feedback"]
+    assert writer.linkedin_note("Bluebird Health", LONG, JD, p, model({"quote": None, "line": None})) == ""
+    assert GOOD["line"] in writer.linkedin_note("Bluebird Health", GOOD["line"], JD, P, model())  # short enough: no model call
+
+
+def test_linkedin_words_follow_the_rules():
+    got = writer.linkedin_messages("Bluebird Health", "ML Engineer", "https://jobs/1", GOOD["line"], P)
+    assert "referring me" in got["team"] and "referring" not in got["recruiter"]
+    for text in (*got.values(), writer.linkedin_note("B", GOOD["line"], JD, P)):
+        assert writer.style_problems(text.replace("https://jobs/1", ""), 120) == []
+
+
+def test_linkedin_saved_once_and_old_ones_dropped(world):
+    path = world.root / "state/outreach.json"
+    box = json.loads(path.read_text())
+    box["pending"][0]["score"] = 4.5
+    box["linkedin"] = [{"id": "old", "company": "Old", "date": "2026-11-01"}]
+    path.write_text(json.dumps(box))
+    assert world(model(GOOD))["linkedin"] == ["Bluebird Health"]
+    saved = json.loads(path.read_text(encoding="utf-8"))["linkedin"]
+    assert [n["id"] for n in saved] == ["j1"] and saved[0]["score"] == 4.5 and len(saved[0]["note"]) <= 200
+    assert world(model())["linkedin"] == []
+
+
+def test_linkedin_outage_retries_without_repeating_emails(world):
+    # a longer intro, so the line about them has to be shortened by a second model call
+    (world.root / "data/profile.json").write_text(json.dumps({**P, "intro_short": "I'm Asha. I build AI tools that help support teams answer faster."}))
+    calls = []
+
+    def flaky(prompt, inputs):
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("429")
+        return json.dumps({**GOOD, "line": LONG.split(",")[0] + "."})
+    out = world(flaky)
+    assert len(calls) == 2 and len(out["drafts"]) == 2 and out["linkedin"] == []
+    again = world(model(GOOD))
+    assert again["drafts"] == [] and again["linkedin"] == ["Bluebird Health"] and len(world.drafts) == 2
+
+
 def test_failed_draft_is_retried(world):
     assert world(model(GOOD), save=lambda *a, **k: None)["drafts"] == []
     assert len(world(model(GOOD))["drafts"]) == 2
