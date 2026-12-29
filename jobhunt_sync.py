@@ -3,8 +3,9 @@
   1. Tracks every application (Applied / Shortlisted / Rejected) from the mail MailAI just classified.
   2. Writes a recruiter email and a referral request for each job in state/outreach.json, resume attached.
   3. Writes a follow-up when an application was confirmed 7-21 days ago and nothing came back.
+  4. Writes a LinkedIn connection note and first messages for each job. The user copies and sends them; nothing here touches LinkedIn.
 
-Everything is saved as a Gmail draft. Nothing is sent. When there is no real thing to say about a company, no draft is
+Every email is saved as a Gmail draft. Nothing is sent. When there is no real thing to say about a company, no draft is
 made and a question is left for the user; answer it with MAIL_COMPANY and MAIL_NOTICED.
 """
 import json
@@ -24,6 +25,7 @@ from tools.atomic_io import atomic_write_json
 logger = logging.getLogger(__name__)
 IST = timezone(timedelta(hours=5, minutes=30))
 AFTER_DAYS, UNTIL_DAYS, MAX_FOLLOW_UPS, WAIT_DAYS = 7, 21, 3, 14
+KEEP_NOTES_DAYS = 30
 
 
 # ── Company names ─────────────────────────────────────────────────────────────
@@ -198,7 +200,7 @@ class Sync:
         self.apps, self.questions = self.mail.setdefault("apps", {}), self.mail.setdefault("questions", {})
         self.answers = self.mail.setdefault("answers", {})
         self.profile = writer.load_profile()
-        self.created, self.asked, self.notes = [], [], []
+        self.created, self.asked, self.notes, self.linked = [], [], [], []
 
     def write(self):
         atomic_write_json(self.root / "state/outreach.json", self.box)
@@ -231,6 +233,23 @@ class Sync:
         self.write()  # so a crash later in the run can't create it twice
         return True
 
+    def linkedin(self, job: dict, line: str) -> bool:
+        """Saves the LinkedIn wording for one job. False means the AI was down, so try again next run."""
+        saved, key = self.box.setdefault("linkedin", []), f"{job['id']}:linkedin"
+        if key in self.done:
+            return True
+        try:
+            note = writer.linkedin_note(job["company"], line, job.get("description"), self.profile, self.invoke)
+        except Exception as e:
+            logger.warning(f"{job['company']}: LinkedIn note skipped this run ({type(e).__name__})")
+            return False
+        saved.append({k: job.get(k) for k in ("id", "company", "title", "url", "score")} | {"date": self.today, "note": note}
+                     | writer.linkedin_messages(job["company"], job["title"], job["url"], line, self.profile))
+        self.done[key] = self.today
+        self.linked.append(job["company"])
+        self.write()
+        return True
+
     def jobs(self):
         oldest = (self.now - timedelta(days=WAIT_DAYS)).strftime("%Y-%m-%d")
         self.box["pending"] = [j for j in self.box.get("pending", []) if j.get("title") and j.get("url") and j.get("date", self.today) >= oldest]
@@ -241,7 +260,7 @@ class Sync:
             line = self.noticed(job["company"], job.get("description"))
             if line is None:
                 continue
-            if all([self.draft(f"{job['id']}:{e['kind']}", job["company"], e, attach) for e in job_emails(job, line, self.profile)]):
+            if all([*(self.draft(f"{job['id']}:{e['kind']}", job["company"], e, attach) for e in job_emails(job, line, self.profile)), self.linkedin(job, line)]):
                 self.box["pending"].remove(job)
 
     def follow_ups(self, roles: dict):
@@ -301,11 +320,14 @@ class Sync:
                 del self.questions[k]
             for k in [k for k, v in self.done.items() if v < (self.now - timedelta(days=120)).strftime("%Y-%m-%d")]:
                 del self.done[k]
+            if self.box.get("linkedin"):
+                keep = (self.now - timedelta(days=KEEP_NOTES_DAYS)).strftime("%Y-%m-%d")
+                self.box["linkedin"] = [n for n in self.box["linkedin"] if n["date"] >= keep]
             self.write()
             report = self.root / "reports/applications.md"
             report.parent.mkdir(exist_ok=True)
             report.write_text(tracker_md(self.apps, self.questions, self.now.strftime("%d %b %Y, %H:%M IST")), encoding="utf-8")
-        summary = {"drafts": replies + self.created, "questions": self.asked, "needs": self.notes, "shortlisted": shortlisted}
+        summary = {"drafts": replies + self.created, "questions": self.asked, "needs": self.notes, "shortlisted": shortlisted, "linkedin": self.linked}
         print(f"jobhunt: {len(summary['drafts'])} drafts, {len(self.asked)} questions, {len(self.apps)} companies tracked")
         return summary
 
