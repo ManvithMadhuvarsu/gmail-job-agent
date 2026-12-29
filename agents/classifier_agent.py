@@ -3,10 +3,11 @@ agents/classifier_agent.py
 LangGraph-based agent that:
 1. Classifies each email into a category
 2. Decides what action to take
-3. Generates structured, HR-quality reply drafts
+3. Writes plain, checked reply drafts (rules in agents/writer.py)
 """
 
 import os
+import re
 import logging
 from typing import TYPE_CHECKING, TypedDict, Literal
 
@@ -15,6 +16,7 @@ from langchain_ollama import ChatOllama
 from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import StateGraph, END
 
+from agents import writer
 from tools import rules as user_rules
 from tools import categories as cats
 
@@ -128,6 +130,7 @@ class EmailState(TypedDict, total=False):
     draft_body:    str
     reasoning:     str
     rule_id:       str
+    needs:         list
 
 
 # ── Prompts ───────────────────────────────────────────────────────────────────
@@ -152,96 +155,9 @@ Output the single token only."""),
     ("human", "Subject: {subject}\nFrom: {sender}\n\nEmail Body:\n{body}"),
 ])
 
-DRAFT_PROMPT = ChatPromptTemplate.from_messages([
-    ("system", """You are a seasoned HR Manager and Career Strategist drafting a professional email reply for a job candidate.
-
-CANDIDATE DETAILS:
-Name:     {name}
-Phone:    {phone}
-Email:    {email}
-LinkedIn: {linkedin}
-
-CRITICAL INSTRUCTIONS:
-1. READ the original email carefully. Extract the company name, role title, and recruiter's first name.
-2. Address the recruiter by their FIRST NAME if visible (e.g., "Dear Sarah," not "Dear HR Team").
-3. Reference the SPECIFIC role and company from their email — never use placeholders like [Company Name].
-4. Your reply MUST be contextually accurate to the content of THIS specific email.
-
-════════════════════════════════════════════════
-TEMPLATE FOR REJECTION (DRAFT_FEEDBACK):
-════════════════════════════════════════════════
-Para 1 — Acknowledgment:
-  Thank [Recruiter Name] for keeping them informed. Acknowledge the decision with grace. 
-  Reference the specific role and the company name.
-
-Para 2 — Feedback Request:
-  Politely ask: "Could you share 1-2 areas where my candidacy could have been stronger — 
-  whether in technical depth, specific domain experience, or cultural alignment? 
-  This perspective would be genuinely invaluable for my professional growth."
-
-Para 3 — Forward-Looking Close:
-  Express continued admiration for the company's work. Request to be kept in mind for 
-  future roles. Sign off warmly with full contact details.
-
-════════════════════════════════════════════════
-TEMPLATE FOR INTERVIEW (DRAFT_CONFIRM):
-════════════════════════════════════════════════
-Para 1 — Enthusiastic Acknowledgment:
-  Express genuine excitement. Name the specific role and company. Thank them.
-
-Para 2 — Confirmation & Preparation:
-  Confirm availability (e.g., "I am available on weekdays between 9 AM – 6 PM IST").
-  Ask: "Are there specific topics, case studies, or materials I should prepare 
-  to make the most of our conversation?"
-
-Para 3 — Professional Close:
-  Reiterate excitement. Provide phone number for easy scheduling. Sign off.
-
-════════════════════════════════════════════════
-TEMPLATE FOR FOLLOW-UP (DRAFT_RESPONSE):
-════════════════════════════════════════════════
-Para 1 — Prompt Acknowledgment:
-  Thank them for reaching out. Acknowledge what they asked for.
-
-Para 2 — Direct Response:
-  Address their specific request clearly and completely. If they asked for 
-  documents/resume/details, confirm you will attach them promptly.
-
-Para 3 — Close:
-  Express continued interest. Sign off with contact details.
-
-════════════════════════════════════════════════
-ABSOLUTE RULES:
-════════════════════════════════════════════════
-- ALWAYS 3 paragraphs (2 for simple follow-ups). NEVER one block of text.
-- 150–250 words total.
-- Warm, professional, articulate. Use phrases like "appreciate the transparency",
-  "constructive insights", "long-term alignment", "valuable perspective".
-- BANNED: "I hope this email finds you well", "To Whom It May Concern", any [brackets].
-- END with a proper signature:
-
-  Best regards,
-  {name}
-  {phone}  |  {email}
-  {linkedin}"""),
-    ("human", """Action Type: {action}
-Original Email Subject: {subject}
-From: {sender}
-
-Original Email Body (read this carefully to extract names, company, and role):
-{body}
-
-Write the complete reply email body below. Follow the exact paragraph template for this action type. No subject line needed."""),
-])
-
-
 # ── Lightweight heuristics to avoid expensive LLM calls ──────────────────────
 def _max_classify_chars() -> int:
     return int(os.getenv("CLASSIFY_MAX_CHARS", "900"))
-
-
-def _max_draft_chars() -> int:
-    return int(os.getenv("DRAFT_CONTEXT_MAX_CHARS", "2200"))
 
 
 def _body_excerpt(body: str, max_chars: int) -> str:
@@ -314,7 +230,9 @@ def _heuristic_result(email: dict) -> tuple[str, str] | None:
         "unfortunately" in merged and any(w in merged for w in ("application", "candidacy", "position", "role", "proceed"))
     ):
         return (cats.REJECTED, cats.ACTIONS[cats.REJECTED])
-    if any(p in merged for p in SHORTLISTED_PATTERNS):
+    # "If you're shortlisted, we'll invite you to an interview" is a plain confirmation, not good news yet.
+    certain = re.sub(r"\b(?:if|should) (?:you|your|we|there)\b[^.!?\n]*", " ", merged.replace("\u2019", "'"))
+    if any(p in certain for p in SHORTLISTED_PATTERNS):
         return (cats.SHORTLISTED, _shortlisted_action(merged))
     if any(p in merged for p in APPLIED_PATTERNS):
         return (cats.APPLIED, cats.ACTIONS[cats.APPLIED])
@@ -396,19 +314,11 @@ def classify_and_action_node(state: EmailState) -> EmailState:
 
 
 def draft_reply_node(state: EmailState) -> EmailState:
-    """Generate a professional reply draft."""
+    """Write the reply with the shared writing rules. No draft is made when nothing passes the checks."""
     email = state["email"]
-
-    body = safe_invoke(DRAFT_PROMPT, {
-        "name":     os.getenv("YOUR_NAME",     "Your Name"),
-        "phone":    os.getenv("YOUR_PHONE",    ""),
-        "email":    os.getenv("YOUR_EMAIL",    ""),
-        "linkedin": os.getenv("YOUR_LINKEDIN", ""),
-        "action":   state["action"],
-        "subject":  email["subject"],
-        "sender":   email["sender"],
-        "body":     _body_excerpt(email.get("body", ""), _max_draft_chars()),
-    })
+    if _email_has_noreply_details(email):
+        return {**state, "draft_subject": "", "draft_body": ""}
+    body, missing = writer.reply(email, state["action"])
 
     original_subject = email["subject"]
     reply_subject = (
@@ -420,6 +330,7 @@ def draft_reply_node(state: EmailState) -> EmailState:
         **state,
         "draft_subject": reply_subject,
         "draft_body":    body,
+        "needs":         missing if body else ["a reply written by you"],
     }
 
 

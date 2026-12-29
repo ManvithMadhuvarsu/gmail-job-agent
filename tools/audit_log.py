@@ -48,6 +48,7 @@ def record_action(
         "subject": (email.get("subject") or "")[:200],
         "sender": (email.get("sender") or "")[:200],
         "sender_email": email.get("sender_email", ""),
+        "email_date": email.get("date", ""),
         "category": category,
         "action": action,
         "label_id": label_id,

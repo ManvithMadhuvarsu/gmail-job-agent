@@ -13,10 +13,12 @@ import base64
 import pickle
 import logging
 from pathlib import Path
+from email.mime.application import MIMEApplication
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from datetime import datetime, timedelta
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -194,6 +196,18 @@ def get_google_credentials(required_scopes: list[str] | None = None):
     """Authenticate and return Google OAuth credentials."""
     required_scopes = required_scopes or SCOPES
     _materialize_credentials_from_env()
+
+    # ── Refresh token from three plain secrets (GitHub Actions) ───────────────
+    if all(os.getenv(k, "").strip() for k in ("GMAIL_REFRESH_TOKEN", "GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET")):
+        creds = Credentials(None, refresh_token=os.environ["GMAIL_REFRESH_TOKEN"].strip(), token_uri="https://oauth2.googleapis.com/token",
+                            client_id=os.environ["GMAIL_CLIENT_ID"].strip(), client_secret=os.environ["GMAIL_CLIENT_SECRET"].strip(),
+                            scopes=required_scopes)
+        try:
+            creds.refresh(Request())
+        except RefreshError as e:
+            raise RuntimeError("Google rejected the saved Gmail sign-in (expired, revoked, or missing a permission). "
+                               "Run scripts/connect_gmail.py in the job-hunt repo again and tick every box.") from e
+        return creds
 
     creds = None
     loaded_from_env_token = False
@@ -497,13 +511,18 @@ def delete_draft(service, draft_id: str) -> bool:
         return False
 
 
-def save_draft(service, to: str, subject: str, body: str, thread_id: str = None) -> str | None:
-    """Save an email as a Gmail draft (does NOT send automatically)."""
+def save_draft(service, to: str | None, subject: str, body: str, thread_id: str = None, attach: str | Path | None = None) -> str | None:
+    """Save an email as a Gmail draft (does NOT send automatically). `to` may be empty; `attach` is a PDF path."""
     try:
-        msg = MIMEMultipart("alternative")
-        msg["To"] = to
-        msg["Subject"] = subject
+        msg = MIMEMultipart("mixed" if attach else "alternative")
+        if to:
+            msg["To"] = " ".join(str(to).split())
+        msg["Subject"] = " ".join(str(subject).split())
         msg.attach(MIMEText(body, "plain", "utf-8"))
+        if attach:
+            pdf = MIMEApplication(Path(attach).read_bytes(), _subtype="pdf")
+            pdf.add_header("Content-Disposition", "attachment", filename=Path(attach).name)
+            msg.attach(pdf)
 
         raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
         draft_body = {"message": {"raw": raw}}
@@ -513,10 +532,10 @@ def save_draft(service, to: str, subject: str, body: str, thread_id: str = None)
         draft = service.users().drafts().create(
             userId="me", body=draft_body
         ).execute()
-        logger.info(f"Draft saved: subject='{subject}' to='{to}'")
+        logger.info(f"Draft saved: subject='{subject}'")
         return draft["id"]
 
     except HttpError as e:
-        logger.error(f"Failed to save draft to '{to}': {e}")
+        logger.error(f"Failed to save draft: {e}")
         print(f"❌ Failed to save draft: {e}")
         return None
