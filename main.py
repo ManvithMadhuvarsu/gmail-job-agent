@@ -402,6 +402,7 @@ def run():
             calendar_event_id=calendar_event_id,
             dry_run=dry_run,
             rule_id=result.get("rule_id"),
+            notes="needs: " + "; ".join(result["needs"]) if result.get("needs") and action.startswith("DRAFT_") else None,
         )
 
         processed_ids.add(email["id"])
